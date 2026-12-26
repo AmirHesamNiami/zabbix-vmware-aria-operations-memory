@@ -1,0 +1,178 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 8b4d7c1e9f2a4b6c8d1e2f3a4b5c6d7e
+      name: Templates/Virtualization
+  templates:
+    - uuid: 3f7a9c2e4b1d4e8fa1b2c3d4e5f6a7b8
+      template: 'VMware Aria Operations VM Memory Add-on'
+      name: 'VMware Aria Operations VM Memory Add-on'
+      description: |
+        Collects accurate, OS-level VM memory usage (matching Linux htop/top and Windows Task Manager "In Use")
+        directly from VMware Aria Operations (vROps) REST API using a native Zabbix Script item — zero external scripts required.
+
+        Companion template for:
+        https://github.com/AmirHesamNiami/grafana-zabbix-vcenter-folder-dashboard
+      groups:
+        - name: Templates/Virtualization
+      items:
+        - uuid: 9a1b2c3d4e5f4a6b8c9d0e1f2a3b4c5d
+          name: 'Aria Memory Raw'
+          type: SCRIPT
+          key: 'aria.vm.memory.raw[{$VMWARE.VM.UUID}]'
+          delay: 1m
+          history: 1d
+          trends: '0'
+          value_type: TEXT
+          params: |
+            var params = JSON.parse(value);
+            var baseUrl = params.url.replace(/\/+$/, '');
+
+            var req = new HttpRequest();
+            req.addHeader('Content-Type: application/json');
+            req.addHeader('Accept: application/json');
+
+            var authResp = req.post(baseUrl + '/suite-api/api/auth/token/acquire', JSON.stringify({
+                username: params.user,
+                password: params.password,
+                authSource: params.authSource
+            }));
+            if (req.getStatus() !== 200) {
+                throw 'Aria auth failed (HTTP ' + req.getStatus() + ')';
+            }
+            req.addHeader('Authorization: vRealizeOpsToken ' + JSON.parse(authResp).token);
+
+            try {
+                var resResp = req.get(baseUrl + '/suite-api/api/resources?adapterKind=VMWARE&resourceKind=VirtualMachine&name=' + encodeURIComponent(params.vmName));
+                var resData = JSON.parse(resResp);
+                var matchedIds = [];
+
+                for (var i = 0; resData.resourceList && i < resData.resourceList.length; i++) {
+                    if (resData.resourceList[i].resourceKey.name === params.vmName) {
+                        matchedIds.push(resData.resourceList[i].identifier);
+                    }
+                }
+
+                if (matchedIds.length === 0) {
+                    throw 'Exact VM match not found: ' + params.vmName;
+                }
+
+                for (var j = 0; j < matchedIds.length; j++) {
+                    var statResp = req.get(baseUrl + '/suite-api/api/resources/' + matchedIds[j] + '/stats/latest');
+                    if (req.getStatus() !== 200) continue;
+
+                    var d = JSON.parse(statResp);
+                    if (d.values && d.values.length > 0 && d.values[0]['stat-list'] && d.values[0]['stat-list'].stat) {
+                        var stats = d.values[0]['stat-list'].stat;
+                        var m = {};
+                        var guestMetrics = {};
+
+                        for (var k = 0; k < stats.length; k++) {
+                            var key = stats[k].statKey.key;
+                            if (stats[k].data && stats[k].data.length > 0) {
+                                m[key] = stats[k].data[0];
+                                if (key.indexOf('guest|') === 0 || key.indexOf('mem|') === 0 || key.indexOf('config|hardware|memory') === 0) {
+                                    guestMetrics[key] = stats[k].data[0];
+                                }
+                            }
+                        }
+
+                        // Use guest|mem.needed_latest (matches Windows Task Manager "In Use" & Linux top/htop including Shmem)
+                        var usedKb = m['guest|mem.needed_latest'] !== undefined ? m['guest|mem.needed_latest']
+                                   : (m['guest|needed_memory'] !== undefined ? m['guest|needed_memory'] : m['guest|used_memory']);
+                        if (usedKb === undefined) continue;
+
+                        var totalKb = m['guest|mem.physUsable_latest'] || m['guest|total_memory'] || m['mem|guest_provisioned'] || m['config|hardware|memoryKB'] || m['mem|host_provisioned'];
+                        var freeKb = totalKb ? Math.max(0, totalKb - usedKb) : (m['guest|mem.free_latest'] !== undefined ? m['guest|mem.free_latest'] : 0);
+
+                        var totalBytes = totalKb ? Math.round(totalKb * 1024) : 0;
+                        var usedBytes = Math.round(usedKb * 1024);
+                        var freeBytes = Math.round(freeKb * 1024);
+                        var usedPct = totalBytes > 0 ? Math.min(100, Math.max(0, (usedBytes / totalBytes) * 100)) : 0;
+                        var freePct = totalBytes > 0 ? Math.min(100, Math.max(0, 100 - usedPct)) : 0;
+
+                        return JSON.stringify({
+                            total_bytes: totalBytes,
+                            used_bytes: usedBytes,
+                            free_bytes: freeBytes,
+                            used_percent: usedPct,
+                            free_percent: freePct,
+                            metric_source: m['guest|mem.needed_latest'] !== undefined ? 'guest|mem.needed_latest' : 'guest|used_memory',
+                            available_metrics_kb: guestMetrics
+                        });
+                    }
+                }
+
+                throw 'Guest memory metrics unavailable for VM: ' + params.vmName;
+
+            } finally {
+                try { req.post(baseUrl + '/suite-api/api/auth/token/release', ''); } catch (e) {}
+            }
+          timeout: 15s
+          parameters:
+            - name: url
+              value: '{$ARIA.URL}'
+            - name: user
+              value: '{$ARIA.USER}'
+            - name: password
+              value: '{$ARIA.PASS}'
+            - name: authSource
+              value: '{$ARIA.AUTH}'
+            - name: vmName
+              value: '{HOST.NAME}'
+            - name: vmUuid
+              value: '{$VMWARE.VM.UUID}'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 1c2d3e4f5a6b4c7d8e9f0a1b2c3d4e5f
+          name: 'Used Memory In GB'
+          type: DEPENDENT
+          key: 'aria.vm.memory.needed-htop[{$VMWARE.VM.UUID}]'
+          delay: '0'
+          history: 31d
+          trends: '0'
+          value_type: UNSIGNED
+          units: B
+          description: 'Real guest memory in use (bytes, formatted as GB in Zabbix/Grafana) from VMware Aria Operations guest|mem.needed_latest.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.used_bytes
+          master_item:
+            key: 'aria.vm.memory.raw[{$VMWARE.VM.UUID}]'
+          tags:
+            - tag: component
+              value: memory
+        - uuid: 2d3e4f5a6b7c4d8e9f0a1b2c3d4e5f6a
+          name: 'Used Memory In Percent'
+          type: DEPENDENT
+          key: 'aria.vm.memory.used.percent[{$VMWARE.VM.UUID}]'
+          delay: '0'
+          history: 31d
+          trends: 365d
+          value_type: FLOAT
+          units: '%'
+          description: 'Real guest memory utilization percentage from VMware Aria Operations.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.used_percent
+          master_item:
+            key: 'aria.vm.memory.raw[{$VMWARE.VM.UUID}]'
+          tags:
+            - tag: component
+              value: memory
+      macros:
+        - macro: '{$ARIA.URL}'
+          value: 'https://aria-ops.example.com'
+          description: 'Base URL of your VMware Aria Operations (vROps) instance.'
+        - macro: '{$ARIA.USER}'
+          value: 'zabbix-readonly'
+          description: 'Read-only username for Aria Operations Suite API.'
+        - macro: '{$ARIA.PASS}'
+          type: SECRET_TEXT
+          description: 'Password for the Aria Operations read-only user.'
+        - macro: '{$ARIA.AUTH}'
+          value: Local
+          description: 'Aria Operations authentication source (e.g., Local or your AD/LDAP auth source name).'
