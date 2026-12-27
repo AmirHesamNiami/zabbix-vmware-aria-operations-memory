@@ -9,6 +9,9 @@
 
 > 📊 **داشبورد گرافانای مکمل:** این ریپازیتوری پیش‌نیاز نسخه **Better** در [`grafana-zabbix-vcenter-folder-dashboard`](https://github.com/AmirHesamNiami/grafana-zabbix-vcenter-folder-dashboard) است.
 
+
+![دریافت مصرف دقیق مموری ماشین‌های مجازی از VMware Aria Operations در زبیکس](./docs/images/banner.jpg)
+
 ---
 
 ## چرا Aria Operations به جای متریک پیش‌فرض vCenter؟
