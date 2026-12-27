@@ -10,6 +10,9 @@ A lightweight, **agentless Zabbix template** that collects **true OS-level VM me
 
 > 📊 **Companion Grafana Dashboard:** Designed to power the **Better Edition** of [`grafana-zabbix-vcenter-folder-dashboard`](https://github.com/AmirHesamNiami/grafana-zabbix-vcenter-folder-dashboard).
 
+
+![Accurate VM Memory via VMware Aria Operations for Zabbix](./docs/images/banner.jpg)
+
 ---
 
 ## Why Use Aria Operations Instead of Default vCenter Memory Metrics?
